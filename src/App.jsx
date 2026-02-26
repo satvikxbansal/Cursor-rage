@@ -1,9 +1,12 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState, forwardRef, useImperativeHandle } from 'react'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
-import { PointerLockControls, useGLTF, MeshTransmissionMaterial, useTexture } from '@react-three/drei'
+import { PointerLockControls, useGLTF, MeshTransmissionMaterial, useTexture, Sparkles } from '@react-three/drei'
 import { Physics, RigidBody, CuboidCollider } from '@react-three/rapier'
-import { Vector3 } from 'three'
+import { Vector3, Color, AdditiveBlending } from 'three'
 import { RepeatWrapping, TextureLoader } from 'three'
+
+const EXPLOSION_RADIUS = 12
+const EXPLOSION_FORCE = 35
 
 // Room: 20 (X) x 10 (Y) x 20 (Z). Window wall at Z=-10, back at Z=+10.
 const ROOM_W = 20
@@ -195,11 +198,12 @@ function Room() {
   )
 }
 
-function GlassWindow() {
+const GlassWindow = forwardRef(function GlassWindow(props, ref) {
   const [isShattered, setIsShattered] = useState(false)
   const [shards, setShards] = useState([])
   const glassBodyRef = useRef(null)
   const glassSoundRef = useRef(null)
+  const shatteredRef = useRef(false)
 
   useEffect(() => {
     const audio = new Audio('/glass_break.mp3')
@@ -207,7 +211,7 @@ function GlassWindow() {
     glassSoundRef.current = audio
   }, [])
 
-  const spawnShardExplosion = useCallback((worldPos) => {
+  const spawnShardExplosion = useCallback((worldPos, blastDir) => {
     const pieces = []
     for (let i = 0; i < 50; i++) {
       const spread = 0.6
@@ -224,9 +228,11 @@ function GlassWindow() {
         sizeBase * (0.02 + Math.random() * 0.25),
       ]
 
-      const outward = new Vector3(Math.random() - 0.5, Math.random() * 0.8, -1 - Math.random())
-        .normalize()
-        .multiplyScalar(3.0 + Math.random() * 4.0)
+      const baseDir = blastDir
+        ? new Vector3(blastDir.x, blastDir.y, blastDir.z).normalize()
+        : new Vector3(Math.random() - 0.5, Math.random() * 0.8, -1 - Math.random()).normalize()
+      const jitter = new Vector3((Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 0.6, (Math.random() - 0.5) * 0.6)
+      const outward = baseDir.add(jitter).normalize().multiplyScalar(3.0 + Math.random() * 4.0)
 
       pieces.push({
         id: `${Date.now()}-glass-${i}-${Math.random()}`,
@@ -243,9 +249,32 @@ function GlassWindow() {
     setShards(pieces)
   }, [])
 
+  useImperativeHandle(ref, () => ({
+    applyBlast(epicenter, force) {
+      if (shatteredRef.current) return
+      const body = glassBodyRef.current
+      if (!body) return
+      const t = body.translation()
+      const dir = new Vector3(t.x - epicenter.x, t.y - epicenter.y, t.z - epicenter.z)
+      const dist = dir.length()
+      if (dist > EXPLOSION_RADIUS) return
+      dir.normalize()
+
+      if (glassSoundRef.current) {
+        const audio = glassSoundRef.current
+        audio.currentTime = 0
+        audio.play().catch(() => {})
+      }
+
+      shatteredRef.current = true
+      setIsShattered(true)
+      spawnShardExplosion({ x: t.x, y: t.y, z: t.z }, { x: dir.x, y: dir.y, z: dir.z })
+    }
+  }), [spawnShardExplosion])
+
   const handleCollisionEnter = useCallback(
     (event) => {
-      if (isShattered) return
+      if (isShattered || shatteredRef.current) return
 
       const body = glassBodyRef.current
       if (!body || !glassSoundRef.current) return
@@ -259,6 +288,7 @@ function GlassWindow() {
       audio.play().catch(() => {})
 
       const t = body.translation()
+      shatteredRef.current = true
       setIsShattered(true)
       spawnShardExplosion({ x: t.x, y: t.y, z: t.z })
     },
@@ -299,7 +329,7 @@ function GlassWindow() {
       ))}
     </>
   )
-}
+})
 
 function GlassShard({ shard }) {
   const bodyRef = useRef(null)
@@ -371,40 +401,88 @@ function DebrisPiece({ piece }) {
   )
 }
 
-function Tv({ bodyRef, meshRef, crashSoundRef }) {
+const BrokenModel = forwardRef(function BrokenModel({ model, position, rotation, scale, camera }, ref) {
+  const brokenRef = useRef(null)
+
+  useImperativeHandle(ref, () => ({
+    translation: () => brokenRef.current?.translation(),
+    applyImpulse: (...args) => brokenRef.current?.applyImpulse(...args),
+    applyTorqueImpulse: (...args) => brokenRef.current?.applyTorqueImpulse(...args),
+  }), [])
+
+  const handleNudge = useCallback((e) => {
+    e.stopPropagation()
+    if (!document.pointerLockElement) return
+    const body = brokenRef.current
+    if (!body) return
+
+    const dir = new Vector3()
+    camera.getWorldDirection(dir).normalize()
+
+    body.applyImpulse(
+      { x: dir.x * 3, y: 1.5, z: dir.z * 3 },
+      true,
+    )
+    body.applyTorqueImpulse(
+      { x: (Math.random() - 0.5) * 0.5, y: (Math.random() - 0.5) * 0.5, z: (Math.random() - 0.5) * 0.5 },
+      true,
+    )
+  }, [camera])
+
+  return (
+    <RigidBody ref={brokenRef} type="dynamic" colliders="hull" position={position} rotation={rotation} scale={scale}>
+      <primitive object={model} castShadow receiveShadow onPointerDown={handleNudge} />
+    </RigidBody>
+  )
+})
+
+const Tv = forwardRef(function Tv({ bodyRef, meshRef, crashSoundRef }, ref) {
   const [isBroken, setIsBroken] = useState(false)
+  const [breakPos, setBreakPos] = useState(null)
   const [debris, setDebris] = useState([])
-  const [hasBeenThrown, setHasBeenThrown] = useState(false)
-  const [collisionCount, setCollisionCount] = useState(0)
+  const hasBeenThrownRef = useRef(false)
+  const startPosRef = useRef(null)
+  const breakTriggeredRef = useRef(false)
+  const brokenRef = useRef(null)
 
   const { scene: tvWhole } = useGLTF('/tv.glb')
   const { scene: tvBroken } = useGLTF('/tv_broken.glb')
 
   const camera = useThree((state) => state.camera)
-  const throwStrength = 80
 
-  const spawnDebris = useCallback((worldPos) => {
+  const doBreak = useCallback((pos, blastDir) => {
+    if (breakTriggeredRef.current) return
+    breakTriggeredRef.current = true
+
+    if (crashSoundRef.current) {
+      const audio = crashSoundRef.current
+      audio.currentTime = 0
+      audio.play().catch(() => {})
+    }
+
+    setBreakPos([pos.x, pos.y, pos.z])
+    setIsBroken(true)
+
     const pieces = []
     for (let i = 0; i < 15; i++) {
       const kind = i < 10 ? 'plastic' : 'glass'
       const spread = 0.35
       const position = [
-        worldPos.x + (Math.random() - 0.5) * spread,
-        worldPos.y + 0.2 + Math.random() * 0.2,
-        worldPos.z + (Math.random() - 0.5) * spread,
+        pos.x + (Math.random() - 0.5) * spread,
+        pos.y + 0.2 + Math.random() * 0.2,
+        pos.z + (Math.random() - 0.5) * spread,
       ]
-
       const sizeBase = kind === 'glass' ? 0.08 : 0.11
       const size = [
         sizeBase * (0.6 + Math.random() * 1.2),
         sizeBase * (0.35 + Math.random() * 0.7),
         sizeBase * (0.6 + Math.random() * 1.2),
       ]
-
-      const outward = new Vector3(Math.random() - 0.5, 0.8 + Math.random() * 0.8, Math.random() - 0.5)
-        .normalize()
-        .multiplyScalar(2.5 + Math.random() * 5.0)
-
+      const baseDir = blastDir
+        ? new Vector3(blastDir.x, blastDir.y, blastDir.z).normalize()
+        : new Vector3(Math.random() - 0.5, 0.8 + Math.random() * 0.8, Math.random() - 0.5).normalize()
+      const jitter = new Vector3((Math.random() - 0.5) * 0.6, Math.random() * 0.5, (Math.random() - 0.5) * 0.6)
+      const outward = baseDir.add(jitter).normalize().multiplyScalar(2.5 + Math.random() * 5.0)
       pieces.push({
         id: `${Date.now()}-${i}-${Math.random()}`,
         kind,
@@ -420,138 +498,648 @@ function Tv({ bodyRef, meshRef, crashSoundRef }) {
       })
     }
     setDebris((prev) => [...prev, ...pieces])
-  }, [])
+  }, [crashSoundRef])
 
-  const spawnSingleDebrisPiece = useCallback((worldPos) => {
-    const kind = 'plastic'
-    const spread = 0.25
-    const position = [
-      worldPos.x + (Math.random() - 0.5) * spread,
-      worldPos.y + 0.15 + Math.random() * 0.15,
-      worldPos.z + (Math.random() - 0.5) * spread,
-    ]
-
-    const sizeBase = 0.09
-    const size = [
-      sizeBase * (0.7 + Math.random() * 0.8),
-      sizeBase * (0.4 + Math.random() * 0.6),
-      sizeBase * (0.7 + Math.random() * 0.8),
-    ]
-
-    const outward = new Vector3(Math.random() - 0.5, 0.7 + Math.random() * 0.6, Math.random() - 0.5)
-      .normalize()
-      .multiplyScalar(2.0 + Math.random() * 3.0)
-
-    const piece = {
-      id: `${Date.now()}-single-${Math.random()}`,
-      kind,
-      size,
-      position,
-      mass: 0.18,
-      impulse: { x: outward.x, y: outward.y, z: outward.z },
-      torqueImpulse: {
-        x: (Math.random() - 0.5) * 0.4,
-        y: (Math.random() - 0.5) * 0.4,
-        z: (Math.random() - 0.5) * 0.4,
-      },
+  useImperativeHandle(ref, () => ({
+    applyBlast(epicenter, force) {
+      const body = bodyRef.current
+      if (!body) return
+      if (isBroken) {
+        const broken = brokenRef.current
+        if (!broken) return
+        const t = broken.translation()
+        const dir = new Vector3(t.x - epicenter.x, t.y - epicenter.y, t.z - epicenter.z)
+        const dist = dir.length()
+        if (dist > EXPLOSION_RADIUS || dist < 0.01) return
+        dir.normalize()
+        const falloff = 1 - dist / EXPLOSION_RADIUS
+        const strength = force * falloff * falloff
+        broken.applyImpulse({ x: dir.x * strength, y: (dir.y + 0.8) * strength, z: dir.z * strength }, true)
+        broken.applyTorqueImpulse({ x: (Math.random() - 0.5) * strength * 0.3, y: (Math.random() - 0.5) * strength * 0.3, z: (Math.random() - 0.5) * strength * 0.3 }, true)
+        return
+      }
+      const t = body.translation()
+      const dir = new Vector3(t.x - epicenter.x, t.y - epicenter.y, t.z - epicenter.z)
+      const dist = dir.length()
+      if (dist > EXPLOSION_RADIUS || dist < 0.01) return
+      dir.normalize()
+      const falloff = 1 - dist / EXPLOSION_RADIUS
+      const strength = force * falloff * falloff
+      body.setBodyType(0, true)
+      body.applyImpulse({ x: dir.x * strength, y: (dir.y + 0.8) * strength, z: dir.z * strength }, true)
+      body.applyTorqueImpulse({ x: (Math.random() - 0.5) * strength * 0.3, y: (Math.random() - 0.5) * strength * 0.3, z: (Math.random() - 0.5) * strength * 0.3 }, true)
+      doBreak({ x: t.x, y: t.y, z: t.z }, { x: dir.x, y: dir.y + 0.5, z: dir.z })
     }
+  }), [bodyRef, isBroken, doBreak])
 
-    setDebris((prev) => [...prev, piece])
-  }, [])
-
-  const handleCollisionEnter = useCallback(() => {
+  useFrame(() => {
     const body = bodyRef.current
-    if (!body || !crashSoundRef.current) return
-
-    const audio = crashSoundRef.current
-    audio.currentTime = 0
-    audio.play().catch(() => {})
-
-    if (!hasBeenThrown) {
-      return
-    }
+    const mesh = meshRef.current
+    if (!body || !mesh || !hasBeenThrownRef.current || isBroken) return
+    if (!startPosRef.current) return
 
     const t = body.translation()
+    const traveled = Math.abs(t.z - startPosRef.current.z)
+    const totalDist = 10
+    const progress = Math.min(traveled / totalDist, 1)
+    const s = 0.8 * (1 - progress * 0.01)
+    mesh.scale.set(s, s, s)
 
-    setCollisionCount((c) => {
-      const next = c + 1
-      // First real bounce: knock a single piece loose
-      if (next === 1 && !isBroken) {
-        spawnSingleDebrisPiece({ x: t.x, y: t.y, z: t.z })
-      }
-      // Second bounce (or later) and not yet broken: full shatter
-      if (next >= 2 && !isBroken) {
-        setIsBroken(true)
-        spawnDebris({ x: t.x, y: t.y, z: t.z })
-      }
-      return next
-    })
-  }, [bodyRef, crashSoundRef, hasBeenThrown, isBroken, spawnDebris, spawnSingleDebrisPiece])
+    if (traveled >= 7) {
+      doBreak({ x: t.x, y: t.y, z: t.z })
+    }
+  })
 
   const handlePointerDown = useCallback(
     (e) => {
       e.stopPropagation()
+      if (!document.pointerLockElement) return
       const body = bodyRef.current
-      if (!body || isBroken) return
+      if (!body || isBroken || hasBeenThrownRef.current) return
 
-      body.setBodyType('dynamic', true)
+      body.setBodyType(0, true)
+
+      const numColliders = body.numColliders()
+      for (let i = 0; i < numColliders; i++) {
+        body.collider(i).setEnabled(false)
+      }
+
+      const t = body.translation()
+      startPosRef.current = { x: t.x, y: t.y, z: t.z }
 
       const dir = new Vector3()
       camera.getWorldDirection(dir).normalize()
 
-      body.setLinvel({ x: 0, y: 0, z: 0 }, true)
-      body.setAngvel({ x: 0, y: 0, z: 0 }, true)
-
-      body.applyImpulse(
-        {
-          x: dir.x * throwStrength,
-          y: dir.y * throwStrength + 5,
-          z: dir.z * throwStrength,
-        },
+      body.setLinvel(
+        { x: dir.x * 18, y: dir.y * 18 + 6, z: dir.z * 18 },
         true,
       )
-      setHasBeenThrown(true)
+      body.setAngvel(
+        { x: (Math.random() - 0.5) * 3, y: 0, z: (Math.random() - 0.5) * 2 },
+        true,
+      )
+
+      hasBeenThrownRef.current = true
     },
     [bodyRef, camera, isBroken],
   )
 
-  const renderedModel = useMemo(() => {
-    const model = isBroken ? tvBroken : tvWhole
-    return <primitive ref={meshRef} object={model} castShadow receiveShadow onPointerDown={handlePointerDown} />
-  }, [isBroken, tvBroken, tvWhole, meshRef, handlePointerDown])
-
   return (
     <>
-      <RigidBody
-        ref={bodyRef}
-        colliders="hull"
-        position={[0, 1, -3]}
-        restitution={0.1}
-        friction={0.8}
-        linearDamping={0.05}
-        angularDamping={0.05}
-        onCollisionEnter={handleCollisionEnter}
-      >
-        {renderedModel}
-      </RigidBody>
+      {!isBroken && (
+        <RigidBody
+          ref={bodyRef}
+          type="fixed"
+          colliders="hull"
+          position={[0, 1, 2.8]}
+          linearDamping={0.0}
+          angularDamping={0.05}
+        >
+          <group ref={meshRef} scale={[0.8, 0.8, 0.8]}>
+            <primitive object={tvWhole} castShadow receiveShadow onPointerDown={handlePointerDown} />
+          </group>
+        </RigidBody>
+      )}
+
+      {isBroken && breakPos && (
+        <BrokenModel ref={brokenRef} model={tvBroken} position={breakPos} scale={[1.06, 1.06, 1.06]} camera={camera} />
+      )}
 
       {debris.map((piece) => (
         <DebrisPiece key={piece.id} piece={piece} />
       ))}
     </>
   )
+})
+
+const TubeLight = forwardRef(function TubeLight({ bodyRef, meshRef, glassSoundRef }, ref) {
+  const [isBroken, setIsBroken] = useState(false)
+  const [breakPos, setBreakPos] = useState(null)
+  const [debris, setDebris] = useState([])
+  const hasBeenThrownRef = useRef(false)
+  const startPosRef = useRef(null)
+  const breakTriggeredRef = useRef(false)
+  const brokenRef = useRef(null)
+
+  const { scene: tubeWhole } = useGLTF('/tubelight.glb')
+  const { scene: tubeBroken } = useGLTF('/tubelight_broken.glb')
+
+  const camera = useThree((state) => state.camera)
+
+  const doBreak = useCallback((pos, blastDir) => {
+    if (breakTriggeredRef.current) return
+    breakTriggeredRef.current = true
+
+    if (glassSoundRef.current) {
+      const audio = glassSoundRef.current
+      audio.currentTime = 0
+      audio.play().catch(() => {})
+    }
+
+    setBreakPos([pos.x, pos.y, pos.z])
+    setIsBroken(true)
+
+    const pieces = []
+    for (let i = 0; i < 18; i++) {
+      const kind = i < 14 ? 'glass' : 'plastic'
+      const spread = 0.5
+      const position = [
+        pos.x + (Math.random() - 0.5) * spread,
+        pos.y + 0.1 + Math.random() * 0.15,
+        pos.z + (Math.random() - 0.5) * spread,
+      ]
+      const sizeBase = kind === 'glass' ? 0.06 : 0.08
+      const size = [
+        sizeBase * (0.5 + Math.random() * 1.4),
+        sizeBase * (0.3 + Math.random() * 0.6),
+        sizeBase * (0.5 + Math.random() * 1.0),
+      ]
+      const baseDir = blastDir
+        ? new Vector3(blastDir.x, blastDir.y, blastDir.z).normalize()
+        : new Vector3(Math.random() - 0.5, 0.6 + Math.random() * 0.9, Math.random() - 0.5).normalize()
+      const jitter = new Vector3((Math.random() - 0.5) * 0.6, Math.random() * 0.4, (Math.random() - 0.5) * 0.6)
+      const outward = baseDir.add(jitter).normalize().multiplyScalar(2.0 + Math.random() * 4.0)
+      pieces.push({
+        id: `${Date.now()}-tube-${i}-${Math.random()}`,
+        kind,
+        size,
+        position,
+        mass: kind === 'glass' ? 0.08 : 0.15,
+        impulse: { x: outward.x, y: outward.y, z: outward.z },
+        torqueImpulse: {
+          x: (Math.random() - 0.5) * 0.5,
+          y: (Math.random() - 0.5) * 0.5,
+          z: (Math.random() - 0.5) * 0.5,
+        },
+      })
+    }
+    setDebris((prev) => [...prev, ...pieces])
+  }, [glassSoundRef])
+
+  useImperativeHandle(ref, () => ({
+    applyBlast(epicenter, force) {
+      const body = bodyRef.current
+      if (!body) return
+      if (isBroken) {
+        const broken = brokenRef.current
+        if (!broken) return
+        const t = broken.translation()
+        const dir = new Vector3(t.x - epicenter.x, t.y - epicenter.y, t.z - epicenter.z)
+        const dist = dir.length()
+        if (dist > EXPLOSION_RADIUS || dist < 0.01) return
+        dir.normalize()
+        const falloff = 1 - dist / EXPLOSION_RADIUS
+        const strength = force * falloff * falloff
+        broken.applyImpulse({ x: dir.x * strength, y: (dir.y + 0.8) * strength, z: dir.z * strength }, true)
+        broken.applyTorqueImpulse({ x: (Math.random() - 0.5) * strength * 0.3, y: (Math.random() - 0.5) * strength * 0.3, z: (Math.random() - 0.5) * strength * 0.3 }, true)
+        return
+      }
+      const t = body.translation()
+      const dir = new Vector3(t.x - epicenter.x, t.y - epicenter.y, t.z - epicenter.z)
+      const dist = dir.length()
+      if (dist > EXPLOSION_RADIUS || dist < 0.01) return
+      dir.normalize()
+      const falloff = 1 - dist / EXPLOSION_RADIUS
+      const strength = force * falloff * falloff
+      body.setBodyType(0, true)
+      body.applyImpulse({ x: dir.x * strength, y: (dir.y + 0.8) * strength, z: dir.z * strength }, true)
+      body.applyTorqueImpulse({ x: (Math.random() - 0.5) * strength * 0.3, y: (Math.random() - 0.5) * strength * 0.3, z: (Math.random() - 0.5) * strength * 0.3 }, true)
+      doBreak({ x: t.x, y: t.y, z: t.z }, { x: dir.x, y: dir.y + 0.5, z: dir.z })
+    }
+  }), [bodyRef, isBroken, doBreak])
+
+  useFrame(() => {
+    const body = bodyRef.current
+    const mesh = meshRef.current
+    if (!body || !mesh || !hasBeenThrownRef.current || isBroken) return
+    if (!startPosRef.current) return
+
+    const t = body.translation()
+    const traveled = Math.abs(t.z - startPosRef.current.z)
+    const totalDist = 10
+    const progress = Math.min(traveled / totalDist, 1)
+    const s = 1 - progress * 0.05
+    mesh.scale.set(s, s, s)
+
+    if (traveled >= 7) {
+      doBreak({ x: t.x, y: t.y, z: t.z })
+    }
+  })
+
+  const handlePointerDown = useCallback(
+    (e) => {
+      e.stopPropagation()
+      if (!document.pointerLockElement) return
+      const body = bodyRef.current
+      if (!body || isBroken || hasBeenThrownRef.current) return
+
+      body.setBodyType(0, true)
+
+      const numColliders = body.numColliders()
+      for (let i = 0; i < numColliders; i++) {
+        body.collider(i).setEnabled(false)
+      }
+
+      const t = body.translation()
+      startPosRef.current = { x: t.x, y: t.y, z: t.z }
+
+      const dir = new Vector3()
+      camera.getWorldDirection(dir).normalize()
+
+      body.setLinvel(
+        { x: dir.x * 16, y: dir.y * 16 + 8, z: dir.z * 16 },
+        true,
+      )
+      body.setAngvel(
+        { x: (Math.random() - 0.5) * 5, y: 0, z: (Math.random() - 0.5) * 3 },
+        true,
+      )
+
+      hasBeenThrownRef.current = true
+    },
+    [bodyRef, camera, isBroken],
+  )
+
+  return (
+    <>
+      {!isBroken && (
+        <RigidBody
+          ref={bodyRef}
+          type="fixed"
+          colliders="hull"
+          position={[2.5, 0.5, 3]}
+          rotation={[0, 0, Math.PI / 2]}
+          linearDamping={0.0}
+          angularDamping={0.05}
+        >
+          <group ref={meshRef}>
+            <primitive object={tubeWhole} castShadow receiveShadow onPointerDown={handlePointerDown} />
+          </group>
+        </RigidBody>
+      )}
+
+      {isBroken && breakPos && (
+        <BrokenModel ref={brokenRef} model={tubeBroken} position={breakPos} rotation={[0, 0, Math.PI / 2]} scale={[0.95, 0.95, 0.95]} camera={camera} />
+      )}
+
+      {debris.map((piece) => (
+        <DebrisPiece key={piece.id} piece={piece} />
+      ))}
+    </>
+  )
+})
+
+function Dynamite({ bodyRef, meshRef, bombSoundRef, onExplode }) {
+  const hasBeenThrownRef = useRef(false)
+  const startPosRef = useRef(null)
+  const explodedRef = useRef(false)
+  const [visible, setVisible] = useState(true)
+  const { scene: dynamiteModel } = useGLTF('/dynamite.glb')
+  const camera = useThree((state) => state.camera)
+
+  const doExplode = useCallback(() => {
+    if (explodedRef.current) return
+    explodedRef.current = true
+
+    const body = bodyRef.current
+    const pos = body ? body.translation() : startPosRef.current
+    const epicenter = pos ? { x: pos.x, y: pos.y, z: pos.z } : { x: -2.5, y: 0.5, z: 3 }
+
+    if (bombSoundRef?.current) {
+      const audio = bombSoundRef.current
+      audio.currentTime = 0
+      audio.play().catch(() => {})
+    }
+
+    setVisible(false)
+    onExplode?.(epicenter)
+  }, [bombSoundRef, onExplode, bodyRef])
+
+  useFrame(() => {
+    const body = bodyRef.current
+    if (!body || !hasBeenThrownRef.current || explodedRef.current) return
+    if (!startPosRef.current) return
+
+    const t = body.translation()
+    const dx = t.x - startPosRef.current.x
+    const dy = t.y - startPosRef.current.y
+    const dz = t.z - startPosRef.current.z
+    const traveled = Math.sqrt(dx * dx + dy * dy + dz * dz)
+
+    if (traveled >= 6) {
+      doExplode()
+    }
+  })
+
+  const handlePointerDown = useCallback(
+    (e) => {
+      e.stopPropagation()
+      if (!document.pointerLockElement) return
+      const body = bodyRef.current
+      if (!body || hasBeenThrownRef.current) return
+
+      body.setBodyType(0, true)
+
+      const numColliders = body.numColliders()
+      for (let i = 0; i < numColliders; i++) {
+        body.collider(i).setEnabled(false)
+      }
+
+      const t = body.translation()
+      startPosRef.current = { x: t.x, y: t.y, z: t.z }
+
+      const dir = new Vector3()
+      camera.getWorldDirection(dir).normalize()
+
+      body.setLinvel(
+        { x: dir.x * 17, y: dir.y * 17 + 7, z: dir.z * 17 },
+        true,
+      )
+      body.setAngvel(
+        { x: (Math.random() - 0.5) * 6, y: 0, z: (Math.random() - 0.5) * 4 },
+        true,
+      )
+
+      hasBeenThrownRef.current = true
+    },
+    [bodyRef, camera],
+  )
+
+  if (!visible) return null
+
+  return (
+    <RigidBody
+      ref={bodyRef}
+      type="fixed"
+      colliders="hull"
+      position={[-2.5, 0.5, 3]}
+      linearDamping={0.0}
+      angularDamping={0.05}
+    >
+      <group ref={meshRef} scale={[0.8, 0.8, 0.8]}>
+        <primitive object={dynamiteModel} castShadow receiveShadow onPointerDown={handlePointerDown} />
+        {/* Positions sparks at the wick on the right-end cap, near the floor */}
+        <Sparkles
+          position={[0.7, -0.1, -0.10]}
+          count={80}
+          scale={0.15}
+          size={4}
+          speed={3}
+          noise={2}
+          color="orange"
+        />
+      </group>
+    </RigidBody>
+  )
 }
 
-function Scene() {
+function ExplosionDebrisPiece({ piece }) {
+  const bodyRef = useRef(null)
+
+  useEffect(() => {
+    const body = bodyRef.current
+    if (!body) return
+    body.applyImpulse(piece.impulse, true)
+    body.applyTorqueImpulse(piece.torqueImpulse, true)
+  }, [piece.impulse, piece.torqueImpulse])
+
+  const colors = { wood: '#8B5E3C', metal: '#6B6B6B', charred: '#2A1A0A' }
+
+  return (
+    <RigidBody
+      ref={bodyRef}
+      colliders="cuboid"
+      position={piece.position}
+      restitution={0.3}
+      friction={0.8}
+      linearDamping={0.1}
+      angularDamping={0.1}
+      mass={piece.mass}
+    >
+      <mesh castShadow>
+        <boxGeometry args={piece.size} />
+        <meshStandardMaterial
+          color={colors[piece.kind] || '#4A3728'}
+          roughness={piece.kind === 'metal' ? 0.4 : 0.95}
+          metalness={piece.kind === 'metal' ? 0.6 : 0.0}
+        />
+      </mesh>
+    </RigidBody>
+  )
+}
+
+function Fireball({ position }) {
+  const meshRef = useRef(null)
+  const lightRef = useRef(null)
+  const startTime = useRef(null)
+  const [done, setDone] = useState(false)
+
+  useFrame((_, delta) => {
+    if (done) return
+    if (!startTime.current) startTime.current = 0
+    startTime.current += delta
+
+    const t = startTime.current
+    const duration = 1.2
+
+    if (t > duration) {
+      setDone(true)
+      return
+    }
+
+    const progress = t / duration
+
+    if (meshRef.current) {
+      const expandPhase = Math.min(progress / 0.15, 1)
+      const scale = expandPhase * 3.5 * (1 - progress * 0.6)
+      meshRef.current.scale.setScalar(Math.max(scale, 0.01))
+
+      const mat = meshRef.current.material
+      if (progress < 0.1) {
+        mat.color.set('#FFFFFF')
+      } else if (progress < 0.3) {
+        mat.color.lerpColors(new Color('#FFFFFF'), new Color('#FF6600'), (progress - 0.1) / 0.2)
+      } else {
+        mat.color.lerpColors(new Color('#FF6600'), new Color('#331100'), (progress - 0.3) / 0.7)
+      }
+      mat.opacity = Math.max(1 - progress * 1.2, 0)
+      mat.emissiveIntensity = Math.max(3 * (1 - progress), 0)
+    }
+
+    if (lightRef.current) {
+      const intensity = progress < 0.08
+        ? progress / 0.08 * 80
+        : 80 * Math.max(1 - (progress - 0.08) / 0.5, 0)
+      lightRef.current.intensity = intensity
+    }
+  })
+
+  if (done) return null
+
+  return (
+    <group position={[position.x, position.y, position.z]}>
+      <mesh ref={meshRef}>
+        <sphereGeometry args={[1, 16, 16]} />
+        <meshStandardMaterial
+          color="#FF6600"
+          emissive="#FF4400"
+          emissiveIntensity={3}
+          transparent
+          opacity={1}
+          blending={AdditiveBlending}
+          depthWrite={false}
+        />
+      </mesh>
+      <pointLight ref={lightRef} color="#FF6633" intensity={0} distance={25} decay={2} />
+    </group>
+  )
+}
+
+function CameraShake({ active }) {
+  const { camera } = useThree()
+  const originalPos = useRef(null)
+  const elapsed = useRef(0)
+
+  useFrame((_, delta) => {
+    if (!active) {
+      if (originalPos.current) {
+        camera.position.copy(originalPos.current)
+        originalPos.current = null
+        elapsed.current = 0
+      }
+      return
+    }
+
+    if (!originalPos.current) {
+      originalPos.current = camera.position.clone()
+    }
+
+    elapsed.current += delta
+    const duration = 0.8
+    const t = elapsed.current
+
+    if (t > duration) {
+      camera.position.copy(originalPos.current)
+      originalPos.current = null
+      elapsed.current = 0
+      return
+    }
+
+    const progress = t / duration
+    const decay = 1 - progress
+    const intensity = 0.35 * decay * decay
+
+    camera.position.set(
+      originalPos.current.x + (Math.random() - 0.5) * 2 * intensity,
+      originalPos.current.y + (Math.random() - 0.5) * 2 * intensity,
+      originalPos.current.z + (Math.random() - 0.5) * 2 * intensity,
+    )
+  })
+
+  return null
+}
+
+function ExplosionEffect({ epicenter }) {
+  const [debris] = useState(() => {
+    const pieces = []
+    for (let i = 0; i < 30; i++) {
+      const kinds = ['wood', 'metal', 'charred']
+      const kind = kinds[Math.floor(Math.random() * kinds.length)]
+      const sizeBase = kind === 'metal' ? 0.12 : 0.1
+      const size = [
+        sizeBase * (0.4 + Math.random() * 1.5),
+        sizeBase * (0.3 + Math.random() * 1.0),
+        sizeBase * (0.4 + Math.random() * 1.5),
+      ]
+
+      const angle = Math.random() * Math.PI * 2
+      const upAngle = Math.random() * Math.PI * 0.4 + 0.1
+      const speed = 6 + Math.random() * 12
+      const dir = new Vector3(
+        Math.cos(angle) * Math.cos(upAngle),
+        Math.sin(upAngle),
+        Math.sin(angle) * Math.cos(upAngle),
+      ).multiplyScalar(speed)
+
+      pieces.push({
+        id: `${Date.now()}-expl-${i}-${Math.random()}`,
+        kind,
+        size,
+        position: [
+          epicenter.x + (Math.random() - 0.5) * 0.4,
+          epicenter.y + Math.random() * 0.3,
+          epicenter.z + (Math.random() - 0.5) * 0.4,
+        ],
+        mass: kind === 'metal' ? 0.3 : 0.15,
+        impulse: { x: dir.x, y: dir.y, z: dir.z },
+        torqueImpulse: {
+          x: (Math.random() - 0.5) * 2,
+          y: (Math.random() - 0.5) * 2,
+          z: (Math.random() - 0.5) * 2,
+        },
+      })
+    }
+    return pieces
+  })
+
+  return (
+    <>
+      <Fireball position={epicenter} />
+      {debris.map((piece) => (
+        <ExplosionDebrisPiece key={piece.id} piece={piece} />
+      ))}
+    </>
+  )
+}
+
+function Scene({ onExplode }) {
   const tvBodyRef = useRef(null)
   const tvMeshRef = useRef(null)
   const crashSoundRef = useRef(null)
+  const tvBlastRef = useRef(null)
+
+  const tubeBodyRef = useRef(null)
+  const tubeMeshRef = useRef(null)
+  const glassSoundRef = useRef(null)
+  const tubeBlastRef = useRef(null)
+
+  const dynamiteBodyRef = useRef(null)
+  const dynamiteMeshRef = useRef(null)
+  const bombSoundRef = useRef(null)
+
+  const glassWindowRef = useRef(null)
+
+  const [explosionData, setExplosionData] = useState(null)
+  const [shakeActive, setShakeActive] = useState(false)
 
   useEffect(() => {
-    const audio = new Audio('/crash.mp3')
-    audio.volume = 0.85
-    crashSoundRef.current = audio
+    const crashAudio = new Audio('/crash.mp3')
+    crashAudio.volume = 0.85
+    crashSoundRef.current = crashAudio
+
+    const glassAudio = new Audio('/glass_break.mp3')
+    glassAudio.volume = 0.9
+    glassSoundRef.current = glassAudio
+
+    const bombAudio = new Audio('/bomb.mp3')
+    bombAudio.volume = 1.0
+    bombSoundRef.current = bombAudio
   }, [])
+
+  const handleDynamiteExplode = useCallback((epicenter) => {
+    setExplosionData(epicenter)
+    setShakeActive(true)
+
+    setTimeout(() => setShakeActive(false), 900)
+
+    setTimeout(() => {
+      tvBlastRef.current?.applyBlast(epicenter, EXPLOSION_FORCE)
+      tubeBlastRef.current?.applyBlast(epicenter, EXPLOSION_FORCE)
+      glassWindowRef.current?.applyBlast(epicenter, EXPLOSION_FORCE)
+    }, 50)
+
+    onExplode?.(epicenter)
+  }, [onExplode])
 
   return (
     <>
@@ -572,6 +1160,8 @@ function Scene() {
         shadow-camera-bottom={-15}
       />
 
+      <CameraShake active={shakeActive} />
+
       <Physics gravity={[0, -9.81, 0]}>
         <Floor />
         <Suspense fallback={null}>
@@ -587,12 +1177,12 @@ function Scene() {
             </RigidBody>
           }
         >
-          <GlassWindow />
+          <GlassWindow ref={glassWindowRef} />
         </Suspense>
 
         <Suspense
           fallback={
-            <RigidBody colliders="cuboid" position={[0, 1, -3]}>
+            <RigidBody type="fixed" colliders="cuboid" position={[0, 1, 3]}>
               <mesh castShadow>
                 <boxGeometry args={[1, 0.6, 0.3]} />
                 <meshStandardMaterial color="#444" roughness={0.6} />
@@ -600,8 +1190,36 @@ function Scene() {
             </RigidBody>
           }
         >
-          <Tv bodyRef={tvBodyRef} meshRef={tvMeshRef} crashSoundRef={crashSoundRef} />
+          <Tv ref={tvBlastRef} bodyRef={tvBodyRef} meshRef={tvMeshRef} crashSoundRef={crashSoundRef} />
         </Suspense>
+
+        <Suspense
+          fallback={
+            <RigidBody type="fixed" colliders="cuboid" position={[2.5, 0.5, 3]}>
+              <mesh castShadow>
+                <boxGeometry args={[1.2, 0.06, 0.06]} />
+                <meshStandardMaterial color="#e8e8e8" roughness={0.3} />
+              </mesh>
+            </RigidBody>
+          }
+        >
+          <TubeLight ref={tubeBlastRef} bodyRef={tubeBodyRef} meshRef={tubeMeshRef} glassSoundRef={glassSoundRef} />
+        </Suspense>
+
+        <Suspense
+          fallback={
+            <RigidBody type="fixed" colliders="cuboid" position={[-2.5, 0.5, 3]}>
+              <mesh castShadow>
+                <cylinderGeometry args={[0.06, 0.06, 0.6, 8]} />
+                <meshStandardMaterial color="#8B0000" roughness={0.7} />
+              </mesh>
+            </RigidBody>
+          }
+        >
+          <Dynamite bodyRef={dynamiteBodyRef} meshRef={dynamiteMeshRef} bombSoundRef={bombSoundRef} onExplode={handleDynamiteExplode} />
+        </Suspense>
+
+        {explosionData && <ExplosionEffect epicenter={explosionData} />}
       </Physics>
 
       <PointerLockControls />
@@ -611,8 +1229,35 @@ function Scene() {
 
 useGLTF.preload('/tv.glb')
 useGLTF.preload('/tv_broken.glb')
+useGLTF.preload('/tubelight.glb')
+useGLTF.preload('/tubelight_broken.glb')
+useGLTF.preload('/dynamite.glb')
+
+const EXPLOSION_KEYFRAMES = `
+@keyframes explosionFlicker {
+  0%   { background: rgba(200, 0, 0, 0.0); }
+  5%   { background: rgba(255, 30, 0, 0.85); }
+  12%  { background: rgba(200, 0, 0, 0.4); }
+  20%  { background: rgba(255, 50, 0, 0.9); }
+  28%  { background: rgba(180, 0, 0, 0.35); }
+  36%  { background: rgba(255, 20, 0, 0.95); }
+  44%  { background: rgba(220, 0, 0, 0.5); }
+  52%  { background: rgba(255, 40, 0, 0.88); }
+  60%  { background: rgba(200, 0, 0, 0.6); }
+  70%  { background: rgba(255, 10, 0, 0.92); }
+  80%  { background: rgba(180, 0, 0, 0.7); }
+  90%  { background: rgba(100, 0, 0, 0.85); }
+  100% { background: rgba(0, 0, 0, 1.0); }
+}
+`
 
 export default function App() {
+  const [explosionPhase, setExplosionPhase] = useState(null)
+
+  const handleExplode = useCallback((epicenter) => {
+    setExplosionPhase('active')
+  }, [])
+
   return (
     <div
       style={{
@@ -620,7 +1265,7 @@ export default function App() {
         height: '100vh',
         position: 'relative',
         overflow: 'hidden',
-        background: '#f7f4ee',
+        background: explosionPhase === 'done' ? '#000' : '#f7f4ee',
       }}
     >
       <Canvas
@@ -628,33 +1273,62 @@ export default function App() {
         camera={{ position: [0, 1.65, 6], fov: 70, near: 0.1, far: 200 }}
         gl={{ antialias: true }}
       >
-        <Scene />
+        <Scene onExplode={handleExplode} />
       </Canvas>
 
-      <div
-        style={{
-          position: 'absolute',
-          top: '50%',
-          left: '50%',
-          transform: 'translate(-50%, -50%)',
-          width: 20,
-          height: 20,
-          pointerEvents: 'none',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
+      {!explosionPhase && (
         <div
           style={{
-            width: 8,
-            height: 8,
-            borderRadius: '50%',
-            background: '#ffffff',
-            border: '2px solid rgba(0, 0, 0, 0.9)',
+            position: 'absolute',
+            top: '50%',
+            left: '50%',
+            transform: 'translate(-50%, -50%)',
+            width: 20,
+            height: 20,
+            pointerEvents: 'none',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <div
+            style={{
+              width: 8,
+              height: 8,
+              borderRadius: '50%',
+              background: '#ffffff',
+              border: '2px solid rgba(0, 0, 0, 0.9)',
+            }}
+          />
+        </div>
+      )}
+
+      {explosionPhase === 'active' && (
+        <>
+          <style>{EXPLOSION_KEYFRAMES}</style>
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              pointerEvents: 'none',
+              zIndex: 100,
+              animation: 'explosionFlicker 2s ease-in forwards',
+            }}
+            onAnimationEnd={() => setExplosionPhase('done')}
+          />
+        </>
+      )}
+
+      {explosionPhase === 'done' && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: '#000',
+            zIndex: 100,
           }}
         />
-      </div>
+      )}
     </div>
   )
 }
