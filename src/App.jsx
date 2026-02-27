@@ -1233,6 +1233,121 @@ useGLTF.preload('/tubelight.glb')
 useGLTF.preload('/tubelight_broken.glb')
 useGLTF.preload('/dynamite.glb')
 
+const LOADING_MESSAGES = [
+  { text: 'Setting up the room for you....', until: 3000 },
+  { text: 'Get ready to break some stuff...', until: 6000 },
+  { text: "Let's go! ...", until: 10000 },
+]
+
+const LOADING_KEYFRAMES = `
+@keyframes loadingPulse {
+  0%, 100% { opacity: 0.6; }
+  50% { opacity: 1; }
+}
+@keyframes loadingFadeOut {
+  0% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes loadingBarGrow {
+  0% { width: 0%; }
+  100% { width: 100%; }
+}
+`
+
+function LoadingScreen({ onComplete }) {
+  const [messageIndex, setMessageIndex] = useState(0)
+  const [fadingOut, setFadingOut] = useState(false)
+  const startTimeRef = useRef(Date.now())
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const elapsed = Date.now() - startTimeRef.current
+      const idx = LOADING_MESSAGES.findIndex((m) => elapsed < m.until)
+      if (idx >= 0) {
+        setMessageIndex(idx)
+      }
+    }, 200)
+    return () => clearInterval(interval)
+  }, [])
+
+  useEffect(() => {
+    const fadeTimer = setTimeout(() => setFadingOut(true), 9000)
+    const doneTimer = setTimeout(() => onComplete(), 10000)
+    return () => {
+      clearTimeout(fadeTimer)
+      clearTimeout(doneTimer)
+    }
+  }, [onComplete])
+
+  return (
+    <>
+      <style>{LOADING_KEYFRAMES}</style>
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          zIndex: 200,
+          background: '#111',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          animation: fadingOut ? 'loadingFadeOut 1s ease-out forwards' : 'none',
+          pointerEvents: fadingOut ? 'none' : 'auto',
+        }}
+      >
+        <div
+          style={{
+            fontSize: 28,
+            fontWeight: 700,
+            color: '#fff',
+            letterSpacing: 1.5,
+            marginBottom: 48,
+            fontFamily: "'Segoe UI', system-ui, sans-serif",
+            textTransform: 'uppercase',
+          }}
+        >
+          Rage Room
+        </div>
+
+        <div
+          key={messageIndex}
+          style={{
+            fontSize: 20,
+            color: '#e0e0e0',
+            fontFamily: "'Segoe UI', system-ui, sans-serif",
+            animation: 'loadingPulse 1.8s ease-in-out infinite',
+            minHeight: 32,
+            textAlign: 'center',
+          }}
+        >
+          {LOADING_MESSAGES[messageIndex].text}
+        </div>
+
+        <div
+          style={{
+            marginTop: 40,
+            width: 260,
+            height: 4,
+            background: 'rgba(255,255,255,0.15)',
+            borderRadius: 2,
+            overflow: 'hidden',
+          }}
+        >
+          <div
+            style={{
+              height: '100%',
+              background: '#e53935',
+              borderRadius: 2,
+              animation: 'loadingBarGrow 10s linear forwards',
+            }}
+          />
+        </div>
+      </div>
+    </>
+  )
+}
+
 const EXPLOSION_KEYFRAMES = `
 @keyframes explosionFlicker {
   0%   { background: rgba(200, 0, 0, 0.0); }
@@ -1252,7 +1367,10 @@ const EXPLOSION_KEYFRAMES = `
 `
 
 export default function App() {
+  const [loading, setLoading] = useState(true)
   const [explosionPhase, setExplosionPhase] = useState(null)
+
+  const handleLoadingComplete = useCallback(() => setLoading(false), [])
 
   const handleExplode = useCallback((epicenter) => {
     setExplosionPhase('active')
@@ -1275,6 +1393,8 @@ export default function App() {
       >
         <Scene onExplode={handleExplode} />
       </Canvas>
+
+      {loading && <LoadingScreen onComplete={handleLoadingComplete} />}
 
       {!explosionPhase && (
         <div
@@ -1326,8 +1446,39 @@ export default function App() {
             inset: 0,
             background: '#000',
             zIndex: 100,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
           }}
-        />
+        >
+          <button
+            onClick={() => window.location.reload()}
+            style={{
+              padding: '16px 48px',
+              fontSize: 20,
+              fontWeight: 700,
+              fontFamily: "'Segoe UI', system-ui, sans-serif",
+              color: '#fff',
+              background: '#e53935',
+              border: 'none',
+              borderRadius: 8,
+              cursor: 'pointer',
+              letterSpacing: 1,
+              textTransform: 'uppercase',
+              transition: 'background 0.2s, transform 0.15s',
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = '#ff5252'
+              e.currentTarget.style.transform = 'scale(1.05)'
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = '#e53935'
+              e.currentTarget.style.transform = 'scale(1)'
+            }}
+          >
+            Try Again
+          </button>
+        </div>
       )}
     </div>
   )
