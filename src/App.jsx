@@ -1145,7 +1145,7 @@ function Scene({ onExplode }) {
     <>
       <color attach="background" args={['#f7f4ee']} />
 
-      <ambientLight intensity={1.8} />
+      <ambientLight intensity={1.8} color="#fff5e6" />
       <directionalLight
         position={[6, 10, 4]}
         intensity={2.0}
@@ -1236,7 +1236,7 @@ useGLTF.preload('/dynamite.glb')
 const LOADING_MESSAGES = [
   { text: 'Setting up the room for you....', until: 3000 },
   { text: 'Get ready to break some stuff...', until: 6000 },
-  { text: "Let's go! ...", until: 10000 },
+  { text: "Let's go!", until: 10000 },
 ]
 
 const LOADING_KEYFRAMES = `
@@ -1255,11 +1255,20 @@ const LOADING_KEYFRAMES = `
 `
 
 function LoadingScreen({ onComplete }) {
+  const isRetry = useRef(() => {
+    const flag = sessionStorage.getItem('rageroom_retry')
+    if (flag) { sessionStorage.removeItem('rageroom_retry'); return true }
+    return false
+  })
+  const retryMode = useRef(isRetry.current())
   const [messageIndex, setMessageIndex] = useState(0)
   const [fadingOut, setFadingOut] = useState(false)
   const startTimeRef = useRef(Date.now())
 
+  const totalDuration = retryMode.current ? 3000 : 10000
+
   useEffect(() => {
+    if (retryMode.current) return
     const interval = setInterval(() => {
       const elapsed = Date.now() - startTimeRef.current
       const idx = LOADING_MESSAGES.findIndex((m) => elapsed < m.until)
@@ -1271,13 +1280,13 @@ function LoadingScreen({ onComplete }) {
   }, [])
 
   useEffect(() => {
-    const fadeTimer = setTimeout(() => setFadingOut(true), 9000)
-    const doneTimer = setTimeout(() => onComplete(), 10000)
+    const fadeTimer = setTimeout(() => setFadingOut(true), totalDuration - 1000)
+    const doneTimer = setTimeout(() => onComplete(), totalDuration)
     return () => {
       clearTimeout(fadeTimer)
       clearTimeout(doneTimer)
     }
-  }, [onComplete])
+  }, [onComplete, totalDuration])
 
   return (
     <>
@@ -1311,7 +1320,7 @@ function LoadingScreen({ onComplete }) {
         </div>
 
         <div
-          key={messageIndex}
+          key={retryMode.current ? 'retry' : messageIndex}
           style={{
             fontSize: 20,
             color: '#e0e0e0',
@@ -1321,7 +1330,7 @@ function LoadingScreen({ onComplete }) {
             textAlign: 'center',
           }}
         >
-          {LOADING_MESSAGES[messageIndex].text}
+          {retryMode.current ? 'Cleaning up & resetting it for you... 🧹' : LOADING_MESSAGES[messageIndex].text}
         </div>
 
         <div
@@ -1339,7 +1348,7 @@ function LoadingScreen({ onComplete }) {
               height: '100%',
               background: '#e53935',
               borderRadius: 2,
-              animation: 'loadingBarGrow 10s linear forwards',
+              animation: `loadingBarGrow ${totalDuration / 1000}s linear forwards`,
             }}
           />
         </div>
@@ -1374,6 +1383,11 @@ export default function App() {
 
   const handleExplode = useCallback((epicenter) => {
     setExplosionPhase('active')
+    setTimeout(() => {
+      if (document.pointerLockElement) {
+        document.exitPointerLock()
+      }
+    }, 2500)
   }, [])
 
   return (
@@ -1432,7 +1446,7 @@ export default function App() {
               inset: 0,
               pointerEvents: 'none',
               zIndex: 100,
-              animation: 'explosionFlicker 2s ease-in forwards',
+              animation: 'explosionFlicker 2.4s ease-in forwards',
             }}
             onAnimationEnd={() => setExplosionPhase('done')}
           />
@@ -1452,7 +1466,7 @@ export default function App() {
           }}
         >
           <button
-            onClick={() => window.location.reload()}
+            onClick={() => { sessionStorage.setItem('rageroom_retry', '1'); window.location.reload() }}
             style={{
               padding: '16px 48px',
               fontSize: 20,
@@ -1476,8 +1490,20 @@ export default function App() {
               e.currentTarget.style.transform = 'scale(1)'
             }}
           >
-            Try Again
+            Go Again
           </button>
+          <div
+            style={{
+              position: 'absolute',
+              bottom: 32,
+              fontSize: 13,
+              color: 'rgba(255, 255, 255, 0.35)',
+              fontFamily: "'Segoe UI', system-ui, sans-serif",
+              letterSpacing: 0.5,
+            }}
+          >
+            Designed and Built by Satvik Bansal 🤍
+          </div>
         </div>
       )}
     </div>
